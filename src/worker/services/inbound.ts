@@ -45,12 +45,29 @@ export async function resolveRecipient(db: D1Database, rcpt: string): Promise<Re
     const plus = await first<{ mailbox_id: number }>(db, 'SELECT mailbox_id FROM addresses WHERE address = ?', base);
     if (plus) return { mailboxId: plus.mailbox_id, address: base, via: 'plus' };
   }
-  const domain = await first<{ catch_all_mailbox_id: number | null; status: string }>(
-    db,
-    'SELECT catch_all_mailbox_id, status FROM domains WHERE name = ?',
-    domainOf(address),
-  );
-  if (domain?.catch_all_mailbox_id && domain.status !== 'disabled') return { mailboxId: domain.catch_all_mailbox_id, address, via: 'catchall' };
+  const host = domainOf(address);
+  const parts = host.split('.').filter(Boolean);
+  const candidates: string[] = [];
+  for (let i = Math.max(0, parts.length - 10); i <= parts.length - 2; i++) {
+    candidates.push(parts.slice(i).join('.'));
+  }
+  if (parts.length > 10) candidates.unshift(host);
+  if (candidates.length) {
+    const rows = await all<{ name: string; catch_all_mailbox_id: number | null; status: string }>(
+      db,
+      `SELECT name, catch_all_mailbox_id, status FROM domains WHERE name IN (${placeholders(candidates.length)})`,
+      ...candidates,
+    );
+    const byName = new Map(rows.map((r) => [r.name, r]));
+    for (const candidate of candidates) {
+      const domain = byName.get(candidate);
+      if (!domain) continue;
+      if (domain.catch_all_mailbox_id && domain.status !== 'disabled') {
+        return { mailboxId: domain.catch_all_mailbox_id, address, via: 'catchall' };
+      }
+      break;
+    }
+  }
   return null;
 }
 
